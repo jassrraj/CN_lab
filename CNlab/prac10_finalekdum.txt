@@ -1,0 +1,176 @@
+leaky
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+int main() {
+    int bucket_size, output_rate, input_rate, sim_time, packets = 0;
+
+    /* seed RNG */
+    srand((unsigned)time(NULL));
+
+    printf("Enter bucket size (in packets): ");
+    scanf("%d", &bucket_size);
+
+    printf("Enter output rate (packets/sec): ");
+    scanf("%d", &output_rate);
+
+    printf("Enter number of seconds to simulate: ");
+    scanf("%d", &sim_time);
+
+    for (int t = 1; t <= sim_time; t++) {
+        printf("\n--- Second %d ---\n", t);
+
+        /* Random number of incoming packets (1..10) */
+        input_rate = rand() % 10 + 1;
+        printf("Packets arrived: %d\n", input_rate);
+
+        packets += input_rate;
+
+        if (packets > bucket_size) {
+            printf("Bucket overflow! %d packets lost.\n", packets - bucket_size);
+            packets = bucket_size;
+        }
+
+        printf("Packets in bucket before sending: %d\n", packets);
+
+        /* Send packets out */
+        if (packets <= output_rate) {
+            printf("%d packets sent.\n", packets);
+            packets = 0;
+        } else {
+            printf("%d packets sent.\n", output_rate);
+            packets -= output_rate;
+        }
+
+        printf("Packets remaining in bucket: %d\n", packets);
+    }
+
+    printf("\nSimulation completed.\n");
+    return 0;
+}
+
+
+gcc leaky.c -o leaky
+./leaky
+
+
+
+token_bucket
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+int main() {
+    int bucket_size, token_rate, tokens = 0, packets, packet_size;
+
+    // Initialize random generator
+    srand((unsigned)time(NULL));
+
+    printf("Enter bucket size (in tokens): ");
+    scanf("%d", &bucket_size);
+
+    printf("Enter token generation rate (tokens/sec): ");
+    scanf("%d", &token_rate);
+
+    printf("Enter number of incoming packets: ");
+    scanf("%d", &packets);
+
+    for (int i = 1; i <= packets; i++) {
+        // Generate new tokens
+        tokens += token_rate;
+        if (tokens > bucket_size)
+            tokens = bucket_size;
+
+        // Generate random packet size (1 to 10)
+        packet_size = rand() % 10 + 1;
+
+        printf("\nPacket %d: size = %d, available tokens = %d\n", i, packet_size, tokens);
+
+        // Check if enough tokens available
+        if (packet_size <= tokens) {
+            printf("Packet sent successfully!\n");
+            tokens -= packet_size;
+        } else {
+            printf(" Not enough tokens! Packet dropped.\n");
+        }
+
+        printf("Tokens remaining in bucket: %d\n", tokens);
+    }
+
+    printf("\nSimulation completed.\n");
+    return 0;
+}
+
+gcc token_bucket.c -o token_bucket
+
+
+explain
+
+Enter bucket size (in tokens): 20
+Enter token generation rate (tokens/sec): 5
+Enter number of incoming packets: 6
+
+Packet 1: size = 4, available tokens = 5
+✅ Packet sent successfully!
+Tokens remaining in bucket: 1
+
+Packet 2: size = 8, available tokens = 6
+❌ Not enough tokens! Packet dropped.
+Tokens remaining in bucket: 6
+
+Packet 3: size = 5, available tokens = 11
+✅ Packet sent successfully!
+Tokens remaining in bucket: 6
+
+Packet 4: size = 3, available tokens = 11
+✅ Packet sent successfully!
+Tokens remaining in bucket: 8
+
+Packet 5: size = 9, available tokens = 13
+✅ Packet sent successfully!
+Tokens remaining in bucket: 4
+
+Packet 6: size = 6, available tokens = 9
+✅ Packet sent successfully!
+Tokens remaining in bucket: 3
+
+Simulation completed.
+
+for leaky
+--- Second 1 ---
+Packets arrived: 7
+Packets in bucket before sending: 7
+4 packets sent.
+Packets remaining in bucket: 3
+
+--- Second 2 ---
+Packets arrived: 10
+Bucket overflow! 3 packets lost.
+Packets in bucket before sending: 10
+4 packets sent.
+Packets remaining in bucket: 6
+
+--- Second 3 ---
+Packets arrived: 2
+Packets in bucket before sending: 8
+4 packets sent.
+Packets remaining in bucket: 4
+
+--- Second 4 ---
+Packets arrived: 9
+Bucket overflow! 3 packets lost.
+Packets in bucket before sending: 10
+4 packets sent.
+Packets remaining in bucket: 6
+
+--- Second 5 ---
+Packets arrived: 5
+Packets in bucket before sending: 10
+4 packets sent.
+Packets remaining in bucket: 6
+
+Simulation completed.
+
