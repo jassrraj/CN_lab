@@ -1,0 +1,77 @@
+server.c
+
+// server.c — Simple TCP chat server
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main() {
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in serv = {0};
+    serv.sin_family = AF_INET;
+    serv.sin_addr.s_addr = INADDR_ANY;
+    serv.sin_port = htons(8080);
+
+    bind(sockfd, (struct sockaddr*)&serv, sizeof(serv));
+    listen(sockfd, 1);
+    printf("Server waiting on port 8080...\n");
+
+    int client = accept(sockfd, NULL, NULL);
+    char msg[100];
+    read(client, msg, sizeof(msg));
+    printf("Client: %s\n", msg);
+
+    char reply[100];
+    printf("Server: ");
+    fgets(reply, sizeof(reply), stdin);
+    write(client, reply, strlen(reply));
+
+    close(client);
+    close(sockfd);
+    return 0;
+}
+
+
+client.c
+
+// client.c — Simple TCP chat client
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main() {
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in serv = {0};
+    serv.sin_family = AF_INET;
+    serv.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &serv.sin_addr);
+
+    connect(sockfd, (struct sockaddr*)&serv, sizeof(serv));
+
+    char msg[100];
+    printf("Client: ");
+    fgets(msg, sizeof(msg), stdin);
+    write(sockfd, msg, strlen(msg));
+
+    char reply[100];
+    read(sockfd, reply, sizeof(reply));
+    printf("Server: %s\n", reply);
+
+    close(sockfd);
+    return 0;
+}
+
+then
+gedit server.c &
+gedit client.c &
+
+then
+gcc server.c -o server
+gcc client.c -o client
+
+terminal1
+./server
+terminal2
+./client

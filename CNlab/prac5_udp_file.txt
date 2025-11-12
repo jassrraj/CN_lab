@@ -1,0 +1,342 @@
+udp_file_server.c
+
+// udp_file_server.c
+// Compile: gcc udp_file_server.c -o udp_file_server
+// Simple UDP file server with stop-and-wait reliability (single client at a time)
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <inttypes.h>
+#include <unistd.h>
+#include <errno.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+
+#define PORT 9090
+#define BUF_PAYLOAD 1024
+#define PACKET_HDR 6    // 4 bytes seq + 2 bytes len
+#define PACKET_MAX (PACKET_HDR + BUF_PAYLOAD)
+#define ACK_SIZE 4
+#define RETRIES 10
+
+ssize_t send_all(int sock, const void *buf, size_t len, int flags,
+                 const struct sockaddr *to, socklen_t tolen) {
+    return sendto(sock, buf, len, flags, to, tolen);
+}
+
+ssize_t recv_all(int sock, void *buf, size_t len, int flags,
+                 struct sockaddr *from, socklen_t *fromlen, int timeout_ms) {
+    fd_set rfds;
+    struct timeval tv;
+    FD_ZERO(&rfds);
+    FD_SET(sock, &rfds);
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    int rv = select(sock + 1, &rfds, NULL, NULL, &tv);
+    if (rv <= 0) return rv; // 0=timeout, -1=error
+    return recvfrom(sock, buf, len, flags, from, fromlen);
+}
+
+void send_ack(int sock, uint32_t seq, struct sockaddr *to, socklen_t tolen) {
+    uint32_t netseq = htonl(seq);
+    send_all(sock, &netseq, sizeof(netseq), 0, to, tolen);
+}
+
+int handle_put(int sock, char *filename, struct sockaddr *cli, socklen_t clilen) {
+    // Receive 8-byte filesize
+    uint64_t net_size;
+    socklen_t alen = clilen;
+    ssize_t r = recvfrom(sock, &net_size, sizeof(net_size), 0, cli, &alen);
+    if (r != sizeof(net_size)) {
+        fprintf(stderr, "Failed to read size\n");
+        return -1;
+    }
+    uint64_t size = be64toh(net_size);
+    printf("PUT request: '%s' size=%" PRIu64 "\n", filename, size);
+
+    // open file for writing
+    char path[512];
+    snprintf(path, sizeof(path), "uploads/%s", filename);
+    mkdir("uploads", 0755);
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror("fopen"); return -1; }
+
+    uint32_t expected_seq = 0;
+    uint64_t received = 0;
+    while (received < size) {
+        char pkt[PACKET_MAX];
+        socklen_t fromlen = alen;
+        // Wait for packet (no timeout here; we rely on client retransmit)
+        ssize_t n = recvfrom(sock, pkt, sizeof(pkt), 0, cli, &fromlen);
+        if (n < (ssize_t)PACKET_HDR) continue; // ignore short packets
+        uint32_t seq = ntohl(*(uint32_t*)pkt);
+        uint16_t len = ntohs(*(uint16_t*)(pkt + 4));
+        if (len > BUF_PAYLOAD || (ssize_t)(PACKET_HDR + len) != n) continue;
+        // if this is expected seq, write and advance
+        if (seq == expected_seq) {
+            fwrite(pkt + PACKET_HDR, 1, len, f);
+            received += len;
+            expected_seq++;
+        }
+        // send ACK for this seq (ACK latest received — ack seq)
+        uint32_t ack_seq = seq;
+        send_ack(sock, ack_seq, cli, fromlen);
+    }
+    fclose(f);
+    printf("Saved %s (%" PRIu64 " bytes)\n", path, received);
+    return 0;
+}
+
+int handle_get(int sock, char *filename, struct sockaddr *cli, socklen_t clilen) {
+    char path[512];
+    snprintf(path, sizeof(path), "uploads/%s", filename);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        char err[] = "ERR File not found\n";
+        send_all(sock, err, strlen(err), 0, cli, clilen);
+        return -1;
+    }
+    // send OK\n then 8-byte size
+    fseek(f, 0, SEEK_END);
+    uint64_t size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char ok[] = "OK\n";
+    send_all(sock, ok, strlen(ok), 0, cli, clilen);
+    uint64_t net_size = htobe64(size);
+    send_all(sock, &net_size, sizeof(net_size), 0, cli, clilen);
+    // send packets stop-and-wait
+    uint32_t seq = 0;
+    char buf[BUF_PAYLOAD];
+    while (1) {
+        size_t r = fread(buf,1,BUF_PAYLOAD,f);
+        if (r == 0) break;
+        // build packet
+        char pkt[PACKET_HDR + BUF_PAYLOAD];
+        *(uint32_t*)pkt = htonl(seq);
+        *(uint16_t*)(pkt + 4) = htons((uint16_t)r);
+        memcpy(pkt + PACKET_HDR, buf, r);
+
+        int tries = 0;
+        while (tries++ < RETRIES) {
+            send_all(sock, pkt, PACKET_HDR + r, 0, cli, clilen);
+            // wait for ACK with timeout
+            uint32_t ack;
+            socklen_t fromlen = clilen;
+            ssize_t a = recv_all(sock, &ack, sizeof(ack), 0, cli, &fromlen, 500); // 500 ms
+            if (a == sizeof(ack)) {
+                uint32_t ackseq = ntohl(ack);
+                if (ackseq == seq) break; // next packet
+            }
+            // else timeout -> retransmit
+        }
+        seq++;
+    }
+    fclose(f);
+    printf("Sent %s (%" PRIu64 " bytes)\n", path, size);
+    return 0;
+}
+
+int main() {
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in serv = {0}, cli;
+    serv.sin_family = AF_INET;
+    serv.sin_addr.s_addr = INADDR_ANY;
+    serv.sin_port = htons(PORT);
+    bind(sock, (struct sockaddr*)&serv, sizeof(serv));
+    printf("UDP file server listening on %d\n", PORT);
+
+    while (1) {
+        char buf[512];
+        socklen_t len = sizeof(cli);
+        ssize_t n = recvfrom(sock, buf, sizeof(buf)-1, 0, (struct sockaddr*)&cli, &len);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        // parse command line
+        char cmd[8], filename[256];
+        if (sscanf(buf, "%7s %255s", cmd, filename) < 2) {
+            // ignore bad
+            continue;
+        }
+        printf("Request %s %s from client\n", cmd, filename);
+        if (strcasecmp(cmd, "PUT") == 0) {
+            // handle PUT: remaining exchanges happen in handle_put using same cli address
+            handle_put(sock, filename, (struct sockaddr*)&cli, len);
+        } else if (strcasecmp(cmd, "GET") == 0) {
+            handle_get(sock, filename, (struct sockaddr*)&cli, len);
+        }
+    }
+    close(sock);
+    return 0;
+}
+
+
+udp_file_client.c
+
+// udp_file_client.c
+// Compile: gcc udp_file_client.c -o udp_file_client
+// Usage:
+//   ./udp_file_client <server_ip> PUT <localfile>
+//   ./udp_file_client <server_ip> GET <filename>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <inttypes.h>
+#include <unistd.h>
+#include <errno.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+
+#define PORT 9090
+#define BUF_PAYLOAD 1024
+#define PACKET_HDR 6
+#define RETRIES 10
+
+ssize_t send_all(int sock, const void *buf, size_t len, int flags,
+                 const struct sockaddr *to, socklen_t tolen) {
+    return sendto(sock, buf, len, flags, to, tolen);
+}
+
+ssize_t recv_with_timeout(int sock, void *buf, size_t len, int flags,
+                          struct sockaddr *from, socklen_t *fromlen, int timeout_ms) {
+    fd_set rfds;
+    struct timeval tv;
+    FD_ZERO(&rfds);
+    FD_SET(sock, &rfds);
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    int rv = select(sock + 1, &rfds, NULL, NULL, &tv);
+    if (rv <= 0) return rv;
+    return recvfrom(sock, buf, len, flags, from, fromlen);
+}
+
+int send_file(int sock, struct sockaddr *serv, socklen_t servlen, const char *path) {
+    FILE *f = fopen(path,"rb");
+    if (!f) { perror("open"); return -1; }
+    fseek(f,0,SEEK_END);
+    uint64_t size = ftell(f);
+    fseek(f,0,SEEK_SET);
+    uint64_t net_size = htobe64(size);
+    // send size first
+    send_all(sock, &net_size, sizeof(net_size), 0, serv, servlen);
+
+    uint32_t seq = 0;
+    char buf[BUF_PAYLOAD];
+    while (1) {
+        size_t r = fread(buf,1,BUF_PAYLOAD,f);
+        if (r == 0) break;
+        char pkt[PACKET_HDR + BUF_PAYLOAD];
+        *(uint32_t*)pkt = htonl(seq);
+        *(uint16_t*)(pkt + 4) = htons((uint16_t)r);
+        memcpy(pkt + PACKET_HDR, buf, r);
+
+        int tries = 0;
+        while (tries++ < RETRIES) {
+            send_all(sock, pkt, PACKET_HDR + r, 0, serv, servlen);
+            // wait for ack
+            uint32_t ack;
+            socklen_t fromlen = servlen;
+            ssize_t a = recv_with_timeout(sock, &ack, sizeof(ack), 0, serv, &fromlen, 500);
+            if (a == sizeof(ack)) {
+                uint32_t ackseq = ntohl(ack);
+                if (ackseq == seq) break;
+            }
+        }
+        seq++;
+    }
+    fclose(f);
+    printf("Upload finished: %s (%" PRIu64 " bytes)\n", path, size);
+    return 0;
+}
+
+int recv_file(int sock, struct sockaddr *serv, socklen_t servlen, const char *filename) {
+    // read initial response (OK\n or ERR ...)
+    char resp[64];
+    socklen_t fromlen = servlen;
+    ssize_t r = recvfrom(sock, resp, sizeof(resp)-1, 0, serv, &fromlen);
+    if (r <= 0) { fprintf(stderr,"No response\n"); return -1; }
+    resp[r] = 0;
+    if (strncmp(resp, "OK", 2) != 0) { fprintf(stderr, "Server: %s", resp); return -1; }
+    // read 8-byte size
+    uint64_t net_size;
+    r = recvfrom(sock, &net_size, sizeof(net_size), 0, serv, &fromlen);
+    if (r != sizeof(net_size)) { fprintf(stderr,"Failed read size\n"); return -1; }
+    uint64_t size = be64toh(net_size);
+    printf("Downloading %s (%" PRIu64 " bytes)\n", filename, size);
+    // receive packets and send ACKs
+    mkdir("downloads", 0755);
+    char path[512]; snprintf(path, sizeof(path), "downloads/%s", filename);
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror("open"); return -1; }
+    uint32_t expected = 0;
+    uint64_t got = 0;
+    while (got < size) {
+        char pkt[PACKET_HDR + BUF_PAYLOAD];
+        socklen_t fl = fromlen;
+        ssize_t n = recvfrom(sock, pkt, sizeof(pkt), 0, serv, &fl);
+        if (n < PACKET_HDR) continue;
+        uint32_t seq = ntohl(*(uint32_t*)pkt);
+        uint16_t len = ntohs(*(uint16_t*)(pkt + 4));
+        if (len > BUF_PAYLOAD || (ssize_t)(PACKET_HDR + len) != n) continue;
+        if (seq == expected) {
+            fwrite(pkt + PACKET_HDR, 1, len, f);
+            got += len;
+            expected++;
+        }
+        // send ack for seq
+        uint32_t ack = htonl(seq);
+        send_all(sock, &ack, sizeof(ack), 0, serv, servlen);
+    }
+    fclose(f);
+    printf("Downloaded to %s\n", path);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "Usage: %s <server_ip> PUT <localfile> | %s <server_ip> GET <filename>\n", argv[0], argv[0]);
+        return 1;
+    }
+    char *srv = argv[1], *op = argv[2], *fname = argv[3];
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in serv = {0};
+    serv.sin_family = AF_INET; serv.sin_port = htons(PORT);
+    inet_pton(AF_INET, srv, &serv.sin_addr);
+    socklen_t servlen = sizeof(serv);
+
+    // send command line
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "%s %s\n", op, fname);
+    send_all(sock, cmd, strlen(cmd), 0, (struct sockaddr*)&serv, servlen);
+
+    if (strcasecmp(op, "PUT") == 0) {
+        send_file(sock, (struct sockaddr*)&serv, servlen, fname);
+    } else if (strcasecmp(op, "GET") == 0) {
+        recv_file(sock, (struct sockaddr*)&serv, servlen, fname);
+    } else {
+        fprintf(stderr, "Unknown op\n");
+    }
+    close(sock);
+    return 0;
+}
+
+
+then
+gcc udp_file_server.c -o udp_file_server
+gcc udp_file_client.c -o udp_file_client
+ls -l udp_file_server udp_file_client
+
+
+Terminal 1
+./udp_file_server
+
+terminal 2
+echo "Hello UDP" > t.txt
+./udp_file_client 127.0.0.1 PUT t.txt

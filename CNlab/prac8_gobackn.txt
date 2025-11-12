@@ -1,0 +1,52 @@
+gobackn.n
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+#define TOTAL_FRAMES 10
+#define WINDOW_SIZE 4
+
+int main() {
+    int sent = 0, ack = 0;
+    srand(time(0));
+
+    printf("\n--- GO-BACK-N ARQ PROTOCOL SIMULATION ---\n");
+    printf("Total frames to send: %d\nWindow size: %d\n\n", TOTAL_FRAMES, WINDOW_SIZE);
+
+    while (ack < TOTAL_FRAMES) {
+        // Send frames within the window
+        for (int i = sent; i < ack + WINDOW_SIZE && i < TOTAL_FRAMES; i++) {
+            printf("Frame %d sent\n", i + 1);
+            sent++;
+        }
+
+        // Simulate random frame loss
+        int error_frame = ack + (rand() % WINDOW_SIZE);
+        if (error_frame >= TOTAL_FRAMES) error_frame = TOTAL_FRAMES - 1;
+
+        printf("\nSimulating error: Frame %d lost/corrupted!\n", error_frame + 1);
+
+        // Receiver acknowledges frames up to (error_frame)
+        for (int i = ack; i < error_frame; i++) {
+            printf("ACK %d received\n", i + 1);
+            ack++;
+        }
+
+        // Go back and retransmit from lost frame
+        printf("\nTimeout! Resending frames from %d...\n\n", error_frame + 1);
+        sent = ack;  // resend from unacknowledged frame
+        sleep(1);
+    }
+
+    printf("All %d frames successfully transmitted and acknowledged.\n", TOTAL_FRAMES);
+    return 0;
+}
+
+
+then
+gcc gobackn.c -o gobackn
+
+then
+./gobackn

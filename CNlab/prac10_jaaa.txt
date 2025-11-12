@@ -1,0 +1,145 @@
+PRACTICAL 10
+Practical-10 : Distance Vector
+
+LEAKY BUCKET:
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
+
+#define MAX_BUCKET_CAPACITY 10
+#define LEAK_RATE 1
+#define INCOMING_RATE 1
+#define SIMULATION_TIME 5
+
+typedef struct {
+    int capacity;
+    int level;
+} LeakyBucket;
+
+void init_bucket(LeakyBucket *bucket, int capacity) {
+    bucket->capacity = capacity;
+    bucket->level = 0;
+}
+
+void add_packet( LeakyBucket *bucket, int packets) {
+    printf("Incoming packets: %d\n", packets);
+    
+    if ( bucket->level + packets > bucket->capacity) {
+        int dropped = ( bucket->level + packets ) - bucket->capacity;
+        bucket->level = bucket->capacity;
+        printf("Bucket overflow!! Dropped Packets: %d\n", dropped);
+    }
+    else {
+        bucket -> level += packets;
+    }
+    printf("Current bucket level: %d/%d\n", bucket->level, bucket->capacity);
+}
+
+void leak_packet( LeakyBucket *bucket, int leak_rate) {
+    if ( bucket->level == 0 ) {
+        printf("Bucket empty, nothing to send.\n");
+        return;
+    } 
+
+    int leaked = ( bucket-> level < leak_rate) ? bucket->level : leak_rate;
+    bucket->level -= leaked;
+    printf("Leaked %d packet(s). Remaining in bucket: %d\n", leaked, bucket->level);
+
+}
+
+int main() {
+    LeakyBucket bucket;
+
+    init_bucket( &bucket, MAX_BUCKET_CAPACITY );
+    
+    srand(time(NULL));
+
+    printf("Starting Leaky Bucket Simi=ulation..\n");
+
+    for ( int t = 1; t <= SIMULATION_TIME; t++) {
+        int incoming = rand() % 4;
+        add_packet(&bucket, incoming);
+        leak_packet(&bucket, LEAK_RATE);
+
+        printf("--------------------------------------\n");
+
+        sleep(1);
+    }
+    printf("Simulation ended. \n");
+    return 0;
+}
+
+/*
+gcc leaky_bucket.c -o leaky_bucket
+./leaky_bucket
+
+*/
+
+TOKEN BUCKET:
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
+
+#define MAX_TOKENS 10
+#define TOKEN_RATE 1
+#define SIMULATION_TIME 5
+#define MAX_PACKETS 3
+
+typedef struct {
+    int capacity;
+    int tokens;
+} TokenBucket;
+
+void init_bucket( TokenBucket *bucket, int capacity ) {
+    bucket->capacity = capacity;
+    bucket->tokens = 0;
+}
+
+void add_tokens( TokenBucket *bucket , int rate ) {
+    bucket->tokens += rate;
+    if ( bucket->tokens > bucket->capacity) {
+        bucket->tokens = bucket->capacity;
+    }
+    printf( "Added %d tokens(s). Current Tokens %d/%d\n", rate, bucket->tokens, bucket->capacity);
+}
+
+void send_packets( TokenBucket *bucket, int packets) {
+    printf("Incoming packets: %d\n", packets);
+    if ( bucket->tokens >= packets ) {
+        bucket->tokens -= packets;
+        printf("Send %d packet(s). Tokens left: %d\n", packets, bucket->tokens);
+    }
+    else if (bucket->tokens > 0) {
+        printf("Only %d token(s) availabale -> sent %d packet(s), dropped %d\n"
+            , bucket->tokens, bucket->tokens, packets - bucket->tokens);
+        bucket->tokens = 0;
+    }
+    else {
+        printf("No tokens available -> dropped all %d packets.\n", packets);
+    }
+}
+
+int main() {
+    TokenBucket bucket;
+    init_bucket(&bucket, MAX_TOKENS);
+    srand(time(NULL));
+    printf("Starting Token Bucket Simulation...\n\n");
+
+    for ( int t = 1; t <= SIMULATION_TIME; t++){
+        printf("Time %d sec:\n", t);
+        add_tokens(&bucket, TOKEN_RATE);
+        int incoming = rand() % (MAX_PACKETS + 1);
+        send_packets(&bucket, incoming);
+        printf("--------------------------------------------------\n");
+        sleep(1);
+    }
+    printf("Simulation ended.\n");
+    return 0;
+}
+
+/*
+gcc token_bucket.c -o token_bucket
+./token_bucket
+*/

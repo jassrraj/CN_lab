@@ -1,0 +1,160 @@
+leaky_bucket.c
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
+#include <getopt.h>
+
+void usage(const char *p){
+    fprintf(stderr,
+        "Leaky Bucket Simulator\n"
+        "Usage: %s [options]\n"
+        "Options:\n"
+        "  -r rate       : leak/service rate per slot (default 1)\n"
+        "  -b bucket     : bucket capacity (units) (default 8)\n"
+        "  -t time       : simulation time (slots) (default 50)\n"
+        "  -p prob       : burst probability each slot (0..1) (default 0.2)\n        -s bsize     : burst size (units) when burst occurs (default 5)\n  -S seed       : random seed (default time)\n  -h            : this help\n", p);
+}
+
+int main(int argc, char **argv){
+    int rate = 1, bucket = 8, sim = 50, bsize = 5;
+    double prob = 0.2;
+    unsigned int seed = (unsigned)time(NULL);
+    int opt;
+    while((opt = getopt(argc, argv, "r:b:t:p:s:S:h")) != -1){
+        switch(opt){
+            case 'r': rate = atoi(optarg); break;
+            case 'b': bucket = atoi(optarg); break;
+            case 't': sim = atoi(optarg); break;
+            case 'p': prob = atof(optarg); break;
+            case 's': bsize = atoi(optarg); break;
+            case 'S': seed = (unsigned)atoi(optarg); break;
+            case 'h': usage(argv[0]); return 0;
+            default: usage(argv[0]); return 1;
+        }
+    }
+    if(rate < 0) rate = 1;
+    if(bucket < 0) bucket = 0;
+    if(sim <= 0) sim = 50;
+    if(bsize < 0) bsize = 1;
+    srand(seed);
+
+    int queue = 0;
+    int accepted = 0, dropped = 0;
+    printf("Leaky Bucket Simulation: rate=%d bucket=%d sim=%d prob=%.3f bsize=%d seed=%u\n",
+           rate, bucket, sim, prob, bsize, seed);
+    printf("t\tarrived\taccepted\tdropped\tserved\tqueue\n");
+    for(int t=0;t<sim;t++){
+        int arrived = 0;
+        if(((double)rand()/RAND_MAX) < prob){
+            arrived = bsize;
+        } else {
+            // small chance of 1 unit arrival
+            if(((double)rand()/RAND_MAX) < 0.1) arrived = 1;
+        }
+        int space = bucket - queue;
+        int accept_now = arrived <= space ? arrived : space;
+        int drop_now = arrived - accept_now;
+        queue += accept_now;
+        accepted += accept_now;
+        dropped += drop_now;
+
+        int serve = rate <= queue ? rate : queue;
+        queue -= serve;
+
+        printf("%d\t%3d\t%3d\t%3d\t%3d\t%3d\n", t, arrived, accept_now, drop_now, serve, queue);
+    }
+
+    printf("\nTotal accepted units: %d\nTotal dropped units: %d\n", accepted, dropped);
+    return 0;
+}
+
+
+token_bucket.c
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
+#include <getopt.h>
+
+void usage(const char *p){
+    fprintf(stderr,
+        "Token Bucket Simulator\n"
+        "Usage: %s [options]\n"
+        "Options:\n"
+        "  -g rate       : token generation rate per slot (default 1)\n"
+        "  -c cap        : token bucket capacity (tokens) (default 8)\n"
+        "  -t time       : simulation time (slots) (default 50)\n"
+        "  -p prob       : burst probability each slot (0..1) (default 0.2)\n  -s bsize      : burst size (units) when burst occurs (default 6)\n  -S seed       : random seed (default time)\n  -h            : this help\n", p);
+}
+
+int main(int argc, char **argv){
+    int gen = 1, cap = 8, sim = 50, bsize = 6;
+    double prob = 0.2;
+    unsigned int seed = (unsigned)time(NULL);
+    int opt;
+    while((opt = getopt(argc, argv, "g:c:t:p:s:S:h")) != -1){
+        switch(opt){
+            case 'g': gen = atoi(optarg); break;
+            case 'c': cap = atoi(optarg); break;
+            case 't': sim = atoi(optarg); break;
+            case 'p': prob = atof(optarg); break;
+            case 's': bsize = atoi(optarg); break;
+            case 'S': seed = (unsigned)atoi(optarg); break;
+            case 'h': usage(argv[0]); return 0;
+            default: usage(argv[0]); return 1;
+        }
+    }
+    if(gen < 0) gen = 1;
+    if(cap < 0) cap = 0;
+    if(sim <= 0) sim = 50;
+    if(bsize < 0) bsize = 1;
+    srand(seed);
+
+    int tokens = 0;
+    int accepted = 0, dropped = 0;
+    printf("Token Bucket Simulation: gen=%d cap=%d sim=%d prob=%.3f bsize=%d seed=%u\n",
+           gen, cap, sim, prob, bsize, seed);
+    printf("t\tarrived\taccepted\tdropped\ttokens\n");
+    for(int t=0;t<sim;t++){
+        // generate tokens
+        tokens += gen;
+        if(tokens > cap) tokens = cap;
+
+        int arrived = 0;
+        if(((double)rand()/RAND_MAX) < prob){
+            arrived = bsize;
+        } else {
+            if(((double)rand()/RAND_MAX) < 0.1) arrived = 1;
+        }
+
+        int accept_now = 0, drop_now = 0;
+        for(int u=0; u < arrived; u++){
+            if(tokens >= 1){
+                tokens -= 1; accept_now += 1;
+            } else {
+                drop_now += 1;
+            }
+        }
+        accepted += accept_now;
+        dropped += drop_now;
+
+        printf("%d\t%3d\t%3d\t%3d\t%3d\n", t, arrived, accept_now, drop_now, tokens);
+    }
+
+    printf("\nTotal accepted units: %d\nTotal dropped units: %d\n", accepted, dropped);
+    return 0;
+}
+
+then
+gcc token_bucket.c -o token_bucket
+./token_bucket -g 1 -c 8 -t 50 -p 0.25 -s 6
+
+
+then
+gcc leaky_bucket.c -o leaky_bucket
+./leaky_bucket -r 1 -b 8 -t 50 -p 0.25 -s 6
+
+

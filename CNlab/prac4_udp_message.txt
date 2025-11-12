@@ -1,0 +1,86 @@
+udp_server.c
+
+// udp_server.c — Simple UDP Echo Server
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main() {
+    int sockfd;
+    char buffer[1024];
+    struct sockaddr_in server, client;
+    socklen_t addr_len = sizeof(client);
+
+    sockfd = socket(AF_INET, SOCK_DGRAM, 0);
+
+    server.sin_family = AF_INET;
+    server.sin_addr.s_addr = INADDR_ANY;
+    server.sin_port = htons(8080);
+
+    bind(sockfd, (struct sockaddr*)&server, sizeof(server));
+
+    printf("UDP Server listening on port 8080...\n");
+
+    while (1) {
+        int n = recvfrom(sockfd, buffer, sizeof(buffer), 0,
+                         (struct sockaddr*)&client, &addr_len);
+        buffer[n] = '\0';
+        printf("Client: %s\n", buffer);
+
+        sendto(sockfd, buffer, n, 0, (struct sockaddr*)&client, addr_len);
+        printf("Echoed back: %s\n", buffer);
+    }
+
+    close(sockfd);
+    return 0;
+}
+
+
+udp_client
+
+// udp_client.c — Simple UDP Echo Client
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main() {
+    int sockfd;
+    char message[1024], buffer[1024];
+    struct sockaddr_in server;
+    socklen_t addr_len = sizeof(server);
+
+    sockfd = socket(AF_INET, SOCK_DGRAM, 0);
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &server.sin_addr);
+
+    printf("Enter message: ");
+    fgets(message, sizeof(message), stdin);
+
+    sendto(sockfd, message, strlen(message), 0,
+           (struct sockaddr*)&server, addr_len);
+
+    int n = recvfrom(sockfd, buffer, sizeof(buffer), 0,
+                     (struct sockaddr*)&server, &addr_len);
+    buffer[n] = '\0';
+
+    printf("Server replied: %s\n", buffer);
+
+    close(sockfd);
+    return 0;
+}
+
+
+then 
+gcc udp_server.c -o udp_server
+gcc udp_client.c -o udp_client
+
+
+terminal 1
+./udp_server
+
+terminal 2
+./udp_client
